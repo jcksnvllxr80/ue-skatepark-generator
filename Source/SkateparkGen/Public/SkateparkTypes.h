@@ -11,7 +11,9 @@ enum class ESkateparkStyle : uint8
 	/** A bowl, a half pipe and round walls */
 	Bowl,
 	/** Some of both */
-	Mixed
+	Mixed,
+	/** For a hall: a big half pipe along one wall, a mini ramp, roll-ins from both ends and a box to jump between them */
+	Indoor
 };
 
 UENUM(BlueprintType)
@@ -42,7 +44,13 @@ enum class ESkateparkPart : uint8
 	/** A straight rail on posts */
 	Rail,
 	/** Steps to walk up to a deck */
-	Steps
+	Steps,
+	/** A half pipe like people build at home: plywood on a wooden frame, with a wooden flat bottom and stairs at the back */
+	MiniRamp,
+	/** A high platform with a long slope to pick up speed on, and stairs up beside it */
+	RollIn,
+	/** Smooth ground to put other parts on. Its sides go down by its height. */
+	Floor
 };
 
 /** One part of a park. Riders come to it along +X. Everything is in cm. */

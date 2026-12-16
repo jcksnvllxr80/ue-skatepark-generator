@@ -248,6 +248,143 @@ namespace
 			Parts.Add(Part);
 		}
 
+		/** The big things stand along one wall, and the line from roll-in to roll-in is beside them */
+		void MakeIndoor()
+		{
+			constexpr double Gap = 10., StepsWidth = 130., RollInWidth = 300. + FSkateparkGeometry::RollInStairs, LeastQuarter = 250.;
+			const double End = 0.5 * Settings.Length - Gap;
+			const double Wall = 0.5 * Settings.Width - Gap;
+			const double Column = FMath::Clamp(0.39 * Settings.Width, 520., 800.);
+			const double Inner = Wall - Column;
+
+			// Puts a part with its back at one end and one side on this line, and gives how far it reaches in
+			const auto Put = [&](FSkateparkPart Part, const bool bFar, const double High)
+			{
+				Part.Length = Part.Length > 0. ? Part.Length : FSkateparkGeometry::GetNeededLength(Part);
+				Part.Yaw = bFar ? 0. : 180.;
+				Part.Location = FVector2D((bFar ? 1. : -1.) * (End - 0.5 * Part.Length), High - 0.5 * Part.Width);
+				Parts.Add(Part);
+				return Part.Length;
+			};
+			const auto Round = [](const double Size) { return FMath::RoundToDouble(Size / 5.) * 5.; };
+
+			FSkateparkPart Pipe;
+			Pipe.Type = ESkateparkPart::HalfPipe;
+			Pipe.Height = Round(ByLevel(300., 360.));
+			Pipe.Radius = 1.06 * Pipe.Height;
+			Pipe.Deck = 150.;
+			Pipe.Width = Column;
+			Pipe.Length = 2. * (FSkateparkGeometry::GetRampLength(Pipe.Height, Pipe.Radius, 90.) + Pipe.Deck) + 440.;
+			Pipe.bPainted = Chance(0.3);
+			Put(Pipe, true, Wall);
+
+			FSkateparkPart Steps = Pipe;
+			Steps.Type = ESkateparkPart::Steps;
+			Steps.Width = StepsWidth;
+			Steps.Length = 0.;
+			Steps.bPainted = false;
+			Put(Steps, true, Inner);
+
+			FSkateparkPart Mini;
+			Mini.Type = ESkateparkPart::HalfPipe;
+			Mini.Height = Round(ByLevel(90., 130.));
+			Mini.Radius = ByLevel(210., 190.);
+			Mini.Deck = 110.;
+			Mini.Width = Column;
+			Mini.Length = 2. * (FSkateparkGeometry::GetRampLength(Mini.Height, Mini.Radius, 90.) + Mini.Deck) + 280.;
+			Mini.bPainted = Chance(0.3);
+			constexpr double Passage = 350.;
+			const bool bMini = 2. * End - Pipe.Length - Mini.Length >= Passage;
+			if (bMini)
+			{
+				Put(Mini, false, Wall);
+			}
+
+			// A quarter pipe as high as the mini ramp, so that one can walk over to it, then the roll-in
+			double Edge = Inner, Near = 0., Far = 0.;
+			FSkateparkPart Quarter;
+			Quarter.Height = Mini.Height;
+			Quarter.Radius = Mini.Radius;
+			Quarter.Deck = 160.;
+			Quarter.Width = FMath::Min(Edge + Side - RollInWidth - StepsWidth, 460.);
+			Quarter.Length = 0.;
+			if (bMini && Quarter.Width >= LeastQuarter)
+			{
+				Near = Put(Quarter, false, Edge);
+				Edge -= Quarter.Width;
+				Steps.Height = Quarter.Height;
+				Steps.Deck = Quarter.Deck;
+				Near = FMath::Max(Near, Put(Steps, false, Edge));
+				Edge -= StepsWidth;
+			}
+			FSkateparkPart RollIn;
+			RollIn.Type = ESkateparkPart::RollIn;
+			RollIn.Height = Round(ByLevel(260., 320.));
+			RollIn.Radius = 260.;
+			RollIn.Angle = ByLevel(34., 42.);
+			RollIn.Deck = 180.;
+			RollIn.Width = RollInWidth;
+			RollIn.Length = 0.;
+			RollIn.bPainted = Chance(0.5);
+			Near = FMath::Max(Near, Put(RollIn, false, Edge));
+			const double Middle = Edge - 0.5 * (RollInWidth - FSkateparkGeometry::RollInStairs);
+
+			// A lower one the other way, with a quarter pipe beside it
+			Edge = Inner - StepsWidth;
+			constexpr double Clear = 150.;
+			if (Middle > Edge - RollInWidth - Clear)
+			{
+				// No room for the line from the high one to pass it, so they are right across from each other
+				Edge = FMath::Min(Edge, Middle + 0.5 * (RollInWidth - FSkateparkGeometry::RollInStairs) + FSkateparkGeometry::RollInStairs);
+			}
+			RollIn.Height = Round(ByLevel(170., 210.));
+			RollIn.bPainted = !RollIn.bPainted;
+			Far = Put(RollIn, true, Edge);
+			Edge -= RollInWidth;
+			Quarter.Height = Round(ByLevel(120., 180.));
+			Quarter.Radius = FMath::Max(200., 1.12 * Quarter.Height);
+			Quarter.Width = Edge + Side;
+			if (Quarter.Width >= LeastQuarter)
+			{
+				Far = FMath::Max(Far, Put(Quarter, true, Edge));
+			}
+
+			// Between them a box to jump, right in front of the high one, and something to grind on both sides of it
+			const double From = Near - End, To = End - Far;
+			constexpr double RunUp = 350.;
+			FSkateparkPart Box;
+			Box.Type = ESkateparkPart::Funbox;
+			Box.Height = ByLevel(50., 80.);
+			Box.Radius = 170.;
+			Box.Angle = ByLevel(18., 26.);
+			Box.Width = 360.;
+			Box.Length = 2. * FSkateparkGeometry::GetRampLength(Box.Height, Box.Radius, Box.Angle) + Between(200., 300.);
+			Box.Location = FVector2D(0.5 * (From + To), Middle);
+			Box.bPainted = Chance(0.5);
+			if (To - From < Box.Length + 2. * RunUp)
+			{
+				return;
+			}
+			Parts.Add(Box);
+			for (const bool bLow : { true, false })
+			{
+				const double Low = bLow ? -Side : Middle + 0.5 * Box.Width;
+				const double High = bLow ? Middle - 0.5 * Box.Width : Inner - StepsWidth;
+				constexpr double LeastRoom = 160.;
+				if (High - Low < LeastRoom)
+				{
+					continue;
+				}
+				FSkateparkPart Grind;
+				Grind.Type = bLow ? ESkateparkPart::Rail : ESkateparkPart::Ledge;
+				Grind.Height = ByLevel(28., 48.);
+				Grind.Width = Grind.Type == ESkateparkPart::Rail ? 20. : 60.;
+				Grind.Length = Between(320., 460.);
+				Grind.Location = FVector2D(Box.Location.X + (bLow ? -1. : 1.) * Between(0., 120.), 0.5 * (Low + High));
+				Parts.Add(Grind);
+			}
+		}
+
 		void Make()
 		{
 			const double Long = 2. * Back;
@@ -286,6 +423,9 @@ namespace
 				AddLanes(-Back + Near, Back - Far, -Side, Side);
 				break;
 			}
+			case ESkateparkStyle::Indoor:
+				MakeIndoor();
+				break;
 			}
 		}
 	};

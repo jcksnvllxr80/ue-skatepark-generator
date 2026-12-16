@@ -21,7 +21,7 @@ Drag a **Skatepark** into the level and change its settings. It is built again a
 | Setting | What it does |
 |---|---|
 | Seed | Another number gives another park |
-| Style | `Street`: ramps at both ends, and ledges, rails, stairs and boxes between them. `Bowl`: a bowl, a half pipe and round walls. `Mixed`: some of both |
+| Style | `Street`: ramps at both ends, and ledges, rails, stairs and boxes between them. `Bowl`: a bowl, a half pipe and round walls. `Mixed`: some of both. `Indoor`: a big half pipe along one wall, a mini ramp, roll-ins from both ends and a box to jump between them |
 | Length, Width | Of the floor, in cm. It reaches 60 cm further on each side |
 | Difficulty | 0 is low and gentle, 1 is high and steep |
 | Graffiti | Share of the walls that are painted on |
@@ -41,7 +41,9 @@ The floor is at the height of the actor. After changing a setting of a park that
 
 ## By hand
 
-A **Skatepark Piece** is one ramp, bowl, ledge, rail, box or staircase, with its own length, width, height, radius and angle.
+A **Skatepark Piece** is one ramp, bowl, ledge, rail, box or staircase, with its own length, width, height, radius and angle. **Mini Ramp** is a half pipe made of wood, like people build behind their house. **Roll In** is a high platform with a long slope, to pick up speed.
+
+For a hall, use the `Indoor` style and give **Look > Concrete** the wood material. The floor stays concrete. It suits halls of 30 by 20 m and up.
 
 ## Grinding
 

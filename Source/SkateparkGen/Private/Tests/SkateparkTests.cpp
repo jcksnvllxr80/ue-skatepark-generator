@@ -1,3 +1,4 @@
+#include "Algo/Count.h"
 #include "Misc/AutomationTest.h"
 #include "SkateparkGeometry.h"
 #include "SkateparkPlan.h"
@@ -10,7 +11,7 @@ namespace
 	{
 		for (int32 Seed = 0; Seed < 60; ++Seed)
 		{
-			for (const ESkateparkStyle Style : { ESkateparkStyle::Street, ESkateparkStyle::Bowl, ESkateparkStyle::Mixed })
+			for (const ESkateparkStyle Style : { ESkateparkStyle::Street, ESkateparkStyle::Bowl, ESkateparkStyle::Mixed, ESkateparkStyle::Indoor })
 			{
 				FSkateparkSettings Settings;
 				Settings.Seed = Seed;
@@ -52,6 +53,16 @@ bool FSkateparkPlanTest::RunTest(const FString& Parameters)
 				const FBox2D Shrunk = Parts[Other].GetBounds().ExpandBy(-1.);
 				TestFalse(Which + FString::Printf(TEXT("parts %d and %d overlap"), Other, Index), Shrunk.Intersect(Bounds));
 			}
+		}
+		if (Settings.Style == ESkateparkStyle::Indoor)
+		{
+			const auto Count = [&Parts](const ESkateparkPart Type, const double Least)
+			{
+				return Algo::CountIf(Parts, [=](const FSkateparkPart& Part) { return Part.Type == Type && Part.Height >= Least; });
+			};
+			TestEqual(Which + TEXT("one big half pipe"), static_cast<int32>(Count(ESkateparkPart::HalfPipe, 300.)), 1);
+			TestEqual(Which + TEXT("a roll-in at both ends"), static_cast<int32>(Count(ESkateparkPart::RollIn, 170.)), 2);
+			TestEqual(Which + TEXT("a box to jump"), static_cast<int32>(Count(ESkateparkPart::Funbox, 0.)), 1);
 		}
 		const TArray<FSkateparkPart> Again = FSkateparkPlan::Make(Settings);
 		bool bSame = Again.Num() == Parts.Num();
@@ -95,7 +106,7 @@ bool FSkateparkShapeTest::RunTest(const FString& Parameters)
 		}
 	});
 
-	for (int32 Type = 0; Type <= static_cast<int32>(ESkateparkPart::Steps); ++Type)
+	for (int32 Type = 0; Type <= static_cast<int32>(ESkateparkPart::Floor); ++Type)
 	{
 		FSkateparkPart Alone;
 		Alone.Type = static_cast<ESkateparkPart>(Type);
@@ -136,6 +147,38 @@ bool FSkateparkShapeTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("It is steep at the top"), Steepest < 0.35 && Highest > 130.);
 	TestEqual(TEXT("One edge along the top"), Ramp.Edges.Num(), 1);
 	TestTrue(TEXT("It is at the top"), Ramp.Edges.Num() == 1 && FMath::IsNearlyEqual(Ramp.Edges[0].Start.Z, Part.Height, 1.5));
+
+	// A roll-in goes from the floor to its platform without a corner that lifts wheels off
+	FSkateparkPart High;
+	High.Type = ESkateparkPart::RollIn;
+	High.Height = 300.;
+	High.Angle = 38.;
+	High.Width = 430.;
+	High.Length = FSkateparkGeometry::GetNeededLength(High);
+	const FSkateparkGeometry RollIn = Shape({ High });
+	const FSkateparkMesh& Slope = RollIn.Surfaces[static_cast<int32>(ESkateparkSurface::Concrete)];
+	double Sharpest = 1., Reached = 0.;
+	for (int32 Index = 1; Reached < High.Height - 0.01 && Index < Slope.Positions.Num(); ++Index)
+	{
+		Sharpest = FMath::Min(Sharpest, FVector::DotProduct(Slope.Normals[Index - 1], Slope.Normals[Index]));
+		Reached = Slope.Positions[Index].Z;
+	}
+	TestTrue(TEXT("The roll-in starts flat"), Slope.Normals[0].Z > 0.999);
+	TestTrue(TEXT("It bends a little at a time"), Sharpest > 0.99);
+	TestTrue(TEXT("It ends at its platform"), FMath::IsNearlyEqual(Reached, High.Height, 0.1));
+
+	// The wooden one is all wood but for its pipes, and fits on its ground
+	FSkateparkPart Wooden;
+	Wooden.Type = ESkateparkPart::MiniRamp;
+	Wooden.Length = FSkateparkGeometry::GetNeededLength(Wooden);
+	const FSkateparkGeometry MiniRamp = Shape({ Wooden });
+	TestEqual(TEXT("No concrete in a wooden ramp"), MiniRamp.Surfaces[static_cast<int32>(ESkateparkSurface::Concrete)].Triangles.Num(), 0);
+	TestEqual(TEXT("A pipe on both sides"), MiniRamp.Edges.Num(), 2);
+	const FBox Space(MiniRamp.Surfaces[static_cast<int32>(ESkateparkSurface::Wood)].Positions);
+	constexpr double Over = 6.;
+	TestTrue(TEXT("The wooden ramp fits on its ground"), Space.Max.X - Space.Min.X < Wooden.Length + Over && FMath::Abs(Space.GetCenter().X) < Over && Space.GetSize().Y < Wooden.Width + Over);
+	TestTrue(TEXT("It stands on the ground"), FMath::Abs(Space.Min.Z) < 0.01);
+	TestTrue(TEXT("It has a fence on its deck"), Space.Max.Z > Wooden.Height + 100.);
 	return true;
 }
 

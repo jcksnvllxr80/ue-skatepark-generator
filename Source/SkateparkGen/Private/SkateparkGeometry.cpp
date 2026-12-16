@@ -21,9 +21,45 @@ namespace
 		return FVector2D(-Along.Y, Along.X).GetSafeNormal();
 	}
 
+	/** How high the flat bottom of a ramp made of wood is, on its frame */
+	constexpr double WoodBase = 14.;
+
+	/** The stairs of such a ramp: how many steps there are before its deck */
+	int32 GetWoodSteps(const double Height)
+	{
+		return FMath::CeilToInt32((WoodBase + Height) / FSkateparkGeometry::StepHeight) - 1;
+	}
+
 	double LipAngle(const double Height, const double Radius)
 	{
 		return FMath::Acos(FMath::Clamp(1. - Height / Radius, -0.05, 1.));
+	}
+
+	/** The slope of a roll-in: round at the bottom, straight, and round again at the top, so that wheels never leave it */
+	struct FRollInSlope
+	{
+		static constexpr double TopRadius = 130.;
+
+		double BottomRadius;
+		double Angle;
+		double Straight;
+		double Length;
+
+		explicit FRollInSlope(const FSkateparkPart& Part)
+			: BottomRadius(Part.Radius)
+		{
+			const double Both = BottomRadius + TopRadius;
+			Angle = FMath::Min(FMath::DegreesToRadians(Part.Angle), FMath::Acos(FMath::Max(1. - Part.Height / Both, 0.)));
+			Straight = FMath::Max((Part.Height - Both * (1. - FMath::Cos(Angle))) / FMath::Sin(Angle), 0.);
+			Length = Both * FMath::Sin(Angle) + Straight * FMath::Cos(Angle);
+		}
+	};
+
+	/** From the first stair of a roll-in or the foot of its slope to its platform, whichever is longer */
+	double GetRollInRun(const FSkateparkPart& Part)
+	{
+		const double Stairs = (FMath::CeilToInt32(Part.Height / FSkateparkGeometry::StepHeight) - 1) * FSkateparkGeometry::StepLength;
+		return FMath::Max(FRollInSlope(Part).Length, Stairs);
 	}
 }
 
@@ -63,6 +99,13 @@ double FSkateparkGeometry::GetNeededLength(const FSkateparkPart& Part)
 		return Flat + Part.Deck + FMath::Max(FMath::RoundToInt32(Part.Height / StepHeight) - 1, 1) * StepLength;
 	case ESkateparkPart::Steps:
 		return FMath::CeilToInt32(Part.Height / StepHeight) * StepLength + Part.Deck;
+	case ESkateparkPart::MiniRamp:
+	{
+		constexpr double FlatBottom = 300.;
+		return 2. * (Round + Part.Deck) + FlatBottom + GetWoodSteps(Part.Height) * StepLength;
+	}
+	case ESkateparkPart::RollIn:
+		return GetRollInRun(Part) + Part.Deck;
 	default:
 		return 0.;
 	}
@@ -469,7 +512,6 @@ void FSkateparkGeometry::AddCoping(const FPath& Path, const bool bClosed, const 
 
 void FSkateparkGeometry::AddFloor(const double Length, const double Width, const double Depth)
 {
-	Frame = FTransform::Identity;
 	Variation = 128;
 	const double X = 0.5 * Length, Y = 0.5 * Width;
 	AddQuad(ESkateparkSurface::Floor, { FVector(-X, -Y, 0.), FVector(X, -Y, 0.), FVector(X, Y, 0.), FVector(-X, Y, 0.) },
@@ -487,10 +529,10 @@ void FSkateparkGeometry::AddFloor(const double Length, const double Width, const
 		constexpr double Apron = 60., Drop = 6.;
 		const FVector A = To3D(From.At, 0.), B = To3D(To.At, 0.);
 		const FVector C = To3D(To.At + To.Out * Apron, -Drop), D = To3D(From.At + From.Out * Apron, -Drop);
-		AddQuad(ESkateparkSurface::Concrete, { A, B, C, D }, { FVector2D(0., 0.), FVector2D(Long / 100., 0.), FVector2D(Long / 100., Apron / 100.), FVector2D(0., Apron / 100.) },
+		AddQuad(ESkateparkSurface::Floor, { A, B, C, D }, { FVector2D(0., 0.), FVector2D(Long / 100., 0.), FVector2D(Long / 100., Apron / 100.), FVector2D(0., Apron / 100.) },
 			FVector(Out.X * Drop, Out.Y * Drop, Apron).GetSafeNormal(), 0.f);
 		const FVector Deep(0., 0., Drop - Depth);
-		AddQuad(ESkateparkSurface::Concrete, { D, C, C + Deep, D + Deep }, { FVector2D(0., 0.), FVector2D(Long / 100., 0.), FVector2D(Long / 100., Depth / 100.), FVector2D(0., Depth / 100.) }, To3D(Out, 0.), 0.f);
+		AddQuad(ESkateparkSurface::Floor, { D, C, C + Deep, D + Deep }, { FVector2D(0., 0.), FVector2D(Long / 100., 0.), FVector2D(Long / 100., Depth / 100.), FVector2D(0., Depth / 100.) }, To3D(Out, 0.), 0.f);
 	}
 }
 
@@ -542,6 +584,15 @@ void FSkateparkGeometry::AddPart(const FSkateparkPart& InPart)
 		break;
 	case ESkateparkPart::Steps:
 		AddSteps(-X, 0., Part.Width, Part.Height, X);
+		break;
+	case ESkateparkPart::MiniRamp:
+		AddMiniRamp(Part);
+		break;
+	case ESkateparkPart::RollIn:
+		AddRollIn(Part);
+		break;
+	case ESkateparkPart::Floor:
+		AddFloor(Part.Length, Part.Width, Part.Height);
 		break;
 	}
 	Frame = FTransform::Identity;
@@ -714,6 +765,250 @@ void FSkateparkGeometry::AddKicker(const FSkateparkPart& Part)
 	FStrip Up = Ramp(Part.Height, Part.Radius, Part.Angle, 0.);
 	Up.Surface = ESkateparkSurface::Wood;
 	Sweep(Across(-0.5 * Length, Part.Width), false, { Up, Line({ Length, Part.Height }, { Length, 0. }) }, true);
+}
+
+void FSkateparkGeometry::AddBeam(const FVector& From, const FVector& To, const FVector& Up, const double Wide, const double High)
+{
+	const FVector Way = (To - From).GetSafeNormal();
+	const FVector Side = (Up ^ Way).GetSafeNormal();
+	const FVector Over = Way ^ Side;
+
+	// The wood's picture is a sheet with a seam and screws at its edge. A beam is cut out of the middle.
+	constexpr double Edge = 0.1, Longest = 0.95;
+	constexpr float Wear = 0.35f;
+	const double U = FMath::Min(FVector::Distance(From, To) / 100., Longest);
+	const auto Face = [&](const FVector& Normal, const double Out, const FVector& Sideways, const double HalfWidth)
+	{
+		const FVector A = From + Normal * Out, B = To + Normal * Out, C = Sideways * HalfWidth;
+		const double V = Edge + HalfWidth / 50.;
+		AddQuad(ESkateparkSurface::Wood, { A - C, B - C, B + C, A + C }, { FVector2D(Edge, Edge), FVector2D(Edge + U, Edge), FVector2D(Edge + U, V), FVector2D(Edge, V) }, Normal, Wear);
+	};
+	for (const double Sign : { -1., 1. })
+	{
+		Face(Side * Sign, 0.5 * Wide, Over, 0.5 * High);
+		Face(Over * Sign, 0.5 * High, Side, 0.5 * Wide);
+		const FVector& End = Sign < 0. ? From : To;
+		const FVector A = Side * 0.5 * Wide, B = Over * 0.5 * High;
+		AddQuad(ESkateparkSurface::Wood, { End - A - B, End + A - B, End + A + B, End - A + B },
+			{ FVector2D(Edge, Edge), FVector2D(Edge + Wide / 100., Edge), FVector2D(Edge + Wide / 100., Edge + High / 100.), FVector2D(Edge, Edge + High / 100.) }, Way * Sign, Wear);
+	}
+}
+
+void FSkateparkGeometry::AddMiniRamp(const FSkateparkPart& Part)
+{
+	constexpr ESkateparkSurface Wood = ESkateparkSurface::Wood;
+	// Plywood, and the beams it lies on: their thin and their wide side
+	constexpr double Sheet = 2., Thin = 4., Broad = 9., LeastFlat = 200., StairsWidth = 90.;
+	const double Lip = GetRampLength(Part.Height, Part.Radius, 90.);
+	const double Top = WoodBase + Part.Height;
+	const int32 Steps = GetWoodSteps(Part.Height);
+	const double StairsLength = Steps * StepLength;
+	const double Flat = 0.5 * FMath::Max(Part.Length - StairsLength - 2. * (Lip + Part.Deck), LeastFlat);
+	const double Edge = Flat + Lip;
+	const double Back = Edge + Part.Deck;
+	const double Y = 0.5 * Part.Width;
+	const FVector Up = FVector::UpVector;
+
+	// The stairs are behind the first deck, so the ramp itself is off the middle
+	const FTransform Whole = Frame;
+	Frame = FTransform(FVector(0.5 * StairsLength, 0., 0.)) * Whole;
+
+	FStrip Curve = Ramp(Part.Height, Part.Radius, 90., Flat);
+	Curve.Surface = Wood;
+	for (FVector2D& Point : Curve.Points)
+	{
+		Point.Y += WoodBase;
+	}
+	const FStrip Right = Curve;
+	const FStrip Left = Mirrored(Right, 0.);
+	const FStrip Bottom = Line({ -Flat, WoodBase }, { Flat, WoodBase }, Wood);
+	const FProfile Sheets = { Line({ -Back, Top }, { -Edge, Top }, Wood), Left, Bottom, Right, Line({ Edge, Top }, { Back, Top }, Wood) };
+	const FPath Path = Across(0., Part.Width);
+	Sweep(Path, false, Sheets, false);
+
+	const auto GetOut = [](const FStrip& Strip, const int32 Row)
+	{
+		const FVector2D Before = Row > 0 ? (Strip.Points[Row] - Strip.Points[Row - 1]).GetSafeNormal() : FVector2D::ZeroVector;
+		const FVector2D After = Row + 1 < Strip.Points.Num() ? (Strip.Points[Row + 1] - Strip.Points[Row]).GetSafeNormal() : FVector2D::ZeroVector;
+		return Outward(Before + After);
+	};
+
+	// The other side of the plywood, which can be seen from behind
+	FProfile Undersides;
+	for (const FStrip& Strip : Sheets)
+	{
+		FStrip& Under = Undersides.Add_GetRef(Strip);
+		for (int32 Row = 0; Row < Under.Points.Num(); ++Row)
+		{
+			Under.Points[Row] = Strip.Points[Row] - GetOut(Strip, Row) * Sheet;
+		}
+		Algo::Reverse(Under.Points);
+		Under.WearStart = Under.WearEnd = 0.f;
+	}
+	Sweep(Path, false, Undersides, false);
+
+	// Sheets on their side with the curve cut out of them carry the ramps
+	for (const double Middle : { -(Y - 0.5 * Sheet), 0., Y - 0.5 * Sheet })
+	{
+		for (const double Side : { -1., 1. })
+		{
+			const double At = Middle + Side * 0.5 * Sheet;
+			for (const FStrip* Strip : { &Left, &Bottom, &Right })
+			{
+				for (int32 Row = 0; Row + 1 < Strip->Points.Num(); ++Row)
+				{
+					const FVector2D& P = Strip->Points[Row];
+					const FVector2D& Q = Strip->Points[Row + 1];
+					AddQuad(Wood, { FVector(P.X, At, 0.), FVector(Q.X, At, 0.), FVector(Q.X, At, Q.Y), FVector(P.X, At, P.Y) },
+						{ FVector2D(P.X, 0.) / 100., FVector2D(Q.X, 0.) / 100., FVector2D(Q.X, -Q.Y) / 100., FVector2D(P.X, -P.Y) / 100. }, FVector(0., Side, 0.), 0.1f);
+				}
+			}
+			AddQuad(Wood, { FVector(Side * Edge, Middle - 0.5 * Sheet, 0.), FVector(Side * Edge, Middle + 0.5 * Sheet, 0.), FVector(Side * Edge, Middle + 0.5 * Sheet, Top), FVector(Side * Edge, Middle - 0.5 * Sheet, Top) },
+				{ FVector2D(0.1, 0.), FVector2D(0.1 + Sheet / 100., 0.), FVector2D(0.1 + Sheet / 100., Top / 100.), FVector2D(0.1, Top / 100.) }, FVector(Side, 0., 0.), 0.3f);
+		}
+	}
+
+	// Beams across, right under the curves
+	const double Inside = Y - Sheet;
+	for (const FStrip* Strip : { &Left, &Right })
+	{
+		constexpr int32 EachBeam = 3;
+		for (int32 Row = 1; Row + 1 < Strip->Points.Num(); Row += EachBeam)
+		{
+			const FVector2D Out = GetOut(*Strip, Row);
+			const FVector2D At = Strip->Points[Row] - Out * (Sheet + 0.5 * Broad);
+			AddBeam(FVector(At.X, -Inside, At.Y), FVector(At.X, Inside, At.Y), FVector(Out.X, 0., Out.Y), Thin, Broad);
+		}
+	}
+
+	for (const double Way : { -1., 1. })
+	{
+		// The edges of the deck's sheet, and the frame it lies on
+		const auto AddRim = [&](const FVector& From, const FVector& To, const FVector& Out)
+		{
+			const FVector Down(0., 0., Sheet);
+			const double Long = FVector::Distance(From, To) / 100.;
+			AddQuad(Wood, { From - Down, To - Down, To, From }, { FVector2D(0., 0.1), FVector2D(Long, 0.1), FVector2D(Long, 0.1 + Sheet / 100.), FVector2D(0., 0.1 + Sheet / 100.) }, Out, 0.5f);
+		};
+		AddRim(FVector(Way * Back, -Y, Top), FVector(Way * Back, Y, Top), FVector(Way, 0., 0.));
+		const double Under = Top - Sheet;
+		constexpr double Deep = 14.;
+		for (const double X : { Back - 0.5 * Thin, Edge + 2. * Thin })
+		{
+			AddBeam(FVector(Way * X, -Y, Under - 0.5 * Deep), FVector(Way * X, Y, Under - 0.5 * Deep), Up, Thin, Deep);
+		}
+		for (const double Side : { -1., 1. })
+		{
+			AddRim(FVector(Way * Edge, Side * Y, Top), FVector(Way * Back, Side * Y, Top), FVector(0., Side, 0.));
+			for (const double Place : { Y - 0.5 * Thin, Y / 3. })
+			{
+				AddBeam(FVector(Way * (Edge + 2.5 * Thin), Side * Place, Under - 0.5 * Deep), FVector(Way * (Back - Thin), Side * Place, Under - 0.5 * Deep), Up, Thin, Deep);
+			}
+		}
+
+		// It stands on posts, with braces between them
+		const double PostX = Way * (Back - Thin - 0.5 * Broad);
+		const double PostY = Y - Thin - 0.5 * Broad;
+		for (const double Place : { -PostY, 0., PostY })
+		{
+			AddBeam(FVector(PostX, Place, 0.), FVector(PostX, Place, Under), FVector::ForwardVector, Broad, Broad);
+		}
+		for (const double Side : { -1., 1. })
+		{
+			AddBeam(FVector(Way * (Back - 0.5 * Thin), Side * PostY, 0.2 * Top), FVector(Way * (Back - 0.5 * Thin), 0., Under - Deep - 0.5 * Broad), FVector::ForwardVector, Broad, Thin);
+		}
+
+		// A wooden fence at the back, open where the stairs come up
+		const auto AddFence = [&](const double From, const double To)
+		{
+			constexpr double High = 100., Between = 150.;
+			const double X = Way * (Back - 0.5 * Broad);
+			const int32 Posts = FMath::Max(FMath::CeilToInt32((To - From) / Between), 1);
+			for (int32 Post = 0; Post <= Posts; ++Post)
+			{
+				const double At = FMath::Lerp(From + 0.5 * Thin, To - 0.5 * Thin, static_cast<double>(Post) / Posts);
+				AddBeam(FVector(X, At, Top), FVector(X, At, Top + High), FVector::ForwardVector, Thin, Broad);
+			}
+			AddBeam(FVector(X, From, Top + High + 0.5 * Thin), FVector(X, To, Top + High + 0.5 * Thin), Up, Broad, Thin);
+			const double RailX = X - Way * 0.5 * (Broad + Thin);
+			AddBeam(FVector(RailX, From, Top + 0.5 * High), FVector(RailX, To, Top + 0.5 * High), Up, Thin, Broad);
+		};
+		if (Way > 0.)
+		{
+			AddFence(-Y, Y);
+		}
+		else
+		{
+			AddFence(-Y, -0.5 * StairsWidth);
+			AddFence(0.5 * StairsWidth, Y);
+		}
+		AddCoping(Across(Way * Flat, Part.Width, Way < 0.), false, Lip, Top);
+	}
+
+	// Stairs of planks between two beams
+	const double Rise = Top / (Steps + 1);
+	const auto GetStep = [&](const int32 Step)
+	{
+		return FVector(-Back - (Steps - 0.5 - Step) * StepLength, 0., (Step + 1) * Rise - 0.5 * Thin);
+	};
+	const FVector HalfStairs(0., 0.5 * StairsWidth, 0.);
+	for (int32 Step = 0; Step < Steps; ++Step)
+	{
+		constexpr double Nose = 3.;
+		AddBeam(GetStep(Step) - HalfStairs, GetStep(Step) + HalfStairs, Up, StepLength + Nose, Thin);
+	}
+	for (const double Side : { -1., 1. })
+	{
+		constexpr double Deep = 24.;
+		const FVector Off(0., Side * 0.5 * (StairsWidth + Thin), 0.);
+		const FVector Slope(StepLength, 0., Rise);
+		// Its lowest corner is right on the ground
+		const double Lowest = 0.5 * Deep * Slope.GetSafeNormal().X;
+		const FVector First = GetStep(0);
+		AddBeam(First + Off + Slope * ((Lowest - First.Z) / Rise), GetStep(Steps - 1) + Off + 0.5 * Slope, Up, Thin, Deep);
+	}
+	Frame = Whole;
+}
+
+void FSkateparkGeometry::AddRollIn(const FSkateparkPart& Part)
+{
+	const FRollInSlope Slope(Part);
+	const double High = Part.Height;
+	const double Run = GetRollInRun(Part);
+	const double Deck = FMath::Max(Part.Length - Run, 60.);
+	const double DeckX = Run - 0.5 * Part.Length;
+	const double Back = DeckX + Deck;
+	const double Y = 0.5 * Part.Width;
+
+	FStrip Curve;
+	Curve.WearEnd = 0.6f;
+	Curve.bPainted = Part.bPainted;
+	constexpr double Finest = 3.;
+	const int32 Parts = FMath::Max(FMath::CeilToInt32(FMath::RadiansToDegrees(Slope.Angle) / Finest), 2);
+	for (int32 Index = 0; Index <= Parts; ++Index)
+	{
+		const double Angle = Slope.Angle * Index / Parts;
+		Curve.Points.Emplace(Slope.BottomRadius * FMath::Sin(Angle), Slope.BottomRadius * (1. - FMath::Cos(Angle)));
+	}
+	// A low one has no straight part, so the two curves meet
+	for (int32 Index = Slope.Straight > 1. ? Parts : Parts - 1; Index >= 0; --Index)
+	{
+		const double Angle = Slope.Angle * Index / Parts;
+		Curve.Points.Emplace(Slope.Length - FRollInSlope::TopRadius * FMath::Sin(Angle), High - FRollInSlope::TopRadius * (1. - FMath::Cos(Angle)));
+	}
+
+	FPath Path = Across(DeckX - Slope.Length, Part.Width - RollInStairs);
+	for (FStation& Station : Path)
+	{
+		Station.At.Y -= 0.5 * RollInStairs;
+	}
+	const double End = Slope.Length + Deck;
+	Sweep(Path, false, { Curve, Line({ Slope.Length, High }, { End, High }), Line({ End, High }, { End, 0. }) }, true);
+	AddSteps(DeckX - (FMath::CeilToInt32(High / StepHeight) - 1) * StepLength, Y - 0.5 * RollInStairs, RollInStairs, High, Back);
+
+	constexpr double In = 6.;
+	AddGuard({ FVector(DeckX + In, In - Y, High), FVector(Back - In, In - Y, High), FVector(Back - In, Y - In, High), FVector(DeckX + In, Y - In, High) }, false);
+	AddWall(FVector(Back, 0., 0.5 * High), FVector::ForwardVector, Part.Width, High);
 }
 
 void FSkateparkGeometry::AddSteps(const double X, const double Y, const double Width, const double Height, const double DeckEnd)

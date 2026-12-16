@@ -53,7 +53,7 @@ public:
 
 	void AddPart(const FSkateparkPart& Part);
 
-	/** The ground of the whole park. Its sides go this far down. */
+	/** The ground of the whole park, which reaches a little further than this. Its sides go this far down. */
 	void AddFloor(double Length, double Width, double Depth);
 
 	/** How long the slope of a ramp is, seen from above */
@@ -61,6 +61,9 @@ public:
 
 	static constexpr double StepHeight = 16.;
 	static constexpr double StepLength = 32.;
+
+	/** How much of a roll-in's width is stairs, on its right */
+	static constexpr double RollInStairs = 130.;
 
 	/** How long the parts with a set shape have to be. 0 when any length will do. */
 	static double GetNeededLength(const FSkateparkPart& Part);
@@ -95,6 +98,9 @@ private:
 	void AddPost(const FVector& Top, double Bottom, double PostRadius);
 	void AddRail(const FVector& Start, const FVector& End, double BottomStart, double BottomEnd);
 
+	/** A piece of wood from one point to another. High is how thick it is along Up. */
+	void AddBeam(const FVector& From, const FVector& To, const FVector& Up, double Wide, double High);
+
 	/** A fence at the back of a deck */
 	void AddGuard(const TArray<FVector>& Line, bool bClosed);
 	void AddEdge(const FVector& Start, const FVector& End, bool bMetal);
@@ -116,6 +122,8 @@ private:
 	void AddFunbox(const FSkateparkPart& Part);
 	void AddPyramid(const FSkateparkPart& Part);
 	void AddKicker(const FSkateparkPart& Part);
+	void AddMiniRamp(const FSkateparkPart& Part);
+	void AddRollIn(const FSkateparkPart& Part);
 	void AddStairs(const FSkateparkPart& Part);
 	void AddSteps(double X, double Y, double Width, double Height, double DeckEnd);
 
