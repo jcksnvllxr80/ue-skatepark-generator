@@ -1,0 +1,142 @@
+#include "Misc/AutomationTest.h"
+#include "SkateparkGeometry.h"
+#include "SkateparkPlan.h"
+
+#if WITH_AUTOMATION_TESTS
+
+namespace
+{
+	void ForManyParks(TFunctionRef<void(const FSkateparkSettings&, const TArray<FSkateparkPart>&)> Check)
+	{
+		for (int32 Seed = 0; Seed < 60; ++Seed)
+		{
+			for (const ESkateparkStyle Style : { ESkateparkStyle::Street, ESkateparkStyle::Bowl, ESkateparkStyle::Mixed })
+			{
+				FSkateparkSettings Settings;
+				Settings.Seed = Seed;
+				Settings.Style = Style;
+				Settings.Difficulty = (Seed % 5) / 4.;
+				Settings.Length = 3000. + 500. * (Seed % 4);
+				Settings.Width = 1600. + 400. * (Seed % 3);
+				Check(Settings, FSkateparkPlan::Make(Settings));
+			}
+		}
+	}
+
+	FSkateparkGeometry Shape(const TArray<FSkateparkPart>& Parts)
+	{
+		FSkateparkGeometry Geometry;
+		for (const FSkateparkPart& Part : Parts)
+		{
+			Geometry.AddPart(Part);
+		}
+		return Geometry;
+	}
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSkateparkPlanTest, "SkateparkGen.Plan", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSkateparkPlanTest::RunTest(const FString& Parameters)
+{
+	ForManyParks([this](const FSkateparkSettings& Settings, const TArray<FSkateparkPart>& Parts)
+	{
+		const FString Which = FString::Printf(TEXT("Seed %d, style %d: "), Settings.Seed, static_cast<int32>(Settings.Style));
+		TestTrue(Which + TEXT("has parts"), Parts.Num() >= (Settings.Style == ESkateparkStyle::Bowl ? 2 : 4));
+		const FBox2D Floor(FVector2D(-0.5 * Settings.Length, -0.5 * Settings.Width), FVector2D(0.5 * Settings.Length, 0.5 * Settings.Width));
+		for (int32 Index = 0; Index < Parts.Num(); ++Index)
+		{
+			const FBox2D Bounds = Parts[Index].GetBounds();
+			TestTrue(Which + FString::Printf(TEXT("part %d is on the floor"), Index), Floor.IsInside(Bounds));
+			for (int32 Other = 0; Other < Index; ++Other)
+			{
+				const FBox2D Shrunk = Parts[Other].GetBounds().ExpandBy(-1.);
+				TestFalse(Which + FString::Printf(TEXT("parts %d and %d overlap"), Other, Index), Shrunk.Intersect(Bounds));
+			}
+		}
+		const TArray<FSkateparkPart> Again = FSkateparkPlan::Make(Settings);
+		bool bSame = Again.Num() == Parts.Num();
+		for (int32 Index = 0; bSame && Index < Parts.Num(); ++Index)
+		{
+			bSame = FSkateparkPart::StaticStruct()->CompareScriptStruct(&Again[Index], &Parts[Index], PPF_None);
+		}
+		TestTrue(Which + TEXT("is the same again"), bSame);
+	});
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSkateparkShapeTest, "SkateparkGen.Shape", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSkateparkShapeTest::RunTest(const FString& Parameters)
+{
+	ForManyParks([this](const FSkateparkSettings& Settings, const TArray<FSkateparkPart>& Parts)
+	{
+		const FString Which = FString::Printf(TEXT("Seed %d, style %d: "), Settings.Seed, static_cast<int32>(Settings.Style));
+		const FSkateparkGeometry Park = Shape(Parts);
+		TestTrue(Which + TEXT("has edges to grind"), Park.Edges.Num() > 0);
+		for (const FSkateparkMesh& Mesh : Park.Surfaces)
+		{
+			bool bSound = Mesh.Triangles.Num() % 3 == 0 && Mesh.Normals.Num() == Mesh.Positions.Num() && Mesh.UVs.Num() == Mesh.Positions.Num()
+				&& Mesh.Tangents.Num() == Mesh.Positions.Num() && Mesh.Colors.Num() == Mesh.Positions.Num();
+			bool bUnderground = false, bInsideOut = false;
+			for (const FVector& Position : Mesh.Positions)
+			{
+				bSound &= !Position.ContainsNaN();
+				bUnderground |= Position.Z < -0.01;
+			}
+			for (int32 Index = 0; bSound && Index < Mesh.Triangles.Num(); Index += 3)
+			{
+				const int32 A = Mesh.Triangles[Index], B = Mesh.Triangles[Index + 1], C = Mesh.Triangles[Index + 2];
+				const FVector Facing = FVector::CrossProduct(Mesh.Positions[C] - Mesh.Positions[A], Mesh.Positions[B] - Mesh.Positions[A]);
+				bInsideOut |= Facing.Size() > 0.1 && FVector::DotProduct(Facing.GetSafeNormal(), Mesh.Normals[A] + Mesh.Normals[B] + Mesh.Normals[C]) < -0.1;
+			}
+			TestTrue(Which + TEXT("is sound"), bSound);
+			TestFalse(Which + TEXT("goes under the floor"), bUnderground);
+			TestFalse(Which + TEXT("is inside out"), bInsideOut);
+		}
+	});
+
+	for (int32 Type = 0; Type <= static_cast<int32>(ESkateparkPart::Steps); ++Type)
+	{
+		FSkateparkPart Alone;
+		Alone.Type = static_cast<ESkateparkPart>(Type);
+		Alone.Length = Type == static_cast<int32>(ESkateparkPart::Bowl) ? 1800. : 900.;
+		Alone.Width = 1200.;
+		const FSkateparkGeometry Geometry = Shape({ Alone });
+		for (int32 Surface = 0; Surface < UE_ARRAY_COUNT(Geometry.Surfaces); ++Surface)
+		{
+			const FSkateparkMesh& Mesh = Geometry.Surfaces[Surface];
+			for (int32 Index = 0; Index < Mesh.Triangles.Num(); Index += 3)
+			{
+				const int32 A = Mesh.Triangles[Index], B = Mesh.Triangles[Index + 1], C = Mesh.Triangles[Index + 2];
+				const FVector Facing = FVector::CrossProduct(Mesh.Positions[C] - Mesh.Positions[A], Mesh.Positions[B] - Mesh.Positions[A]).GetSafeNormal();
+				if (FVector::DotProduct(Facing, Mesh.Normals[A] + Mesh.Normals[B] + Mesh.Normals[C]) < -0.1)
+				{
+					AddError(FString::Printf(TEXT("%s faces inwards at %s, surface %d"), *UEnum::GetValueAsString(Alone.Type), *Mesh.Positions[A].ToString(), Surface));
+					break;
+				}
+			}
+		}
+	}
+
+	// Ramps start level with the floor and bend a little at a time
+	FSkateparkPart Part;
+	Part.Type = ESkateparkPart::QuarterPipe;
+	Part.Height = 150.;
+	Part.Length = FSkateparkGeometry::GetNeededLength(Part);
+	const FSkateparkGeometry Ramp = Shape({ Part });
+	const FSkateparkMesh& Concrete = Ramp.Surfaces[static_cast<int32>(ESkateparkSurface::Concrete)];
+	double Highest = 0., Steepest = 1., Lowest = 1.;
+	for (int32 Index = 0; Index < Concrete.Positions.Num() && Concrete.Positions[Index].Y < -0.49 * Part.Width && Concrete.Positions[Index].Z < Part.Height - 0.01; ++Index)
+	{
+		Lowest = Index == 0 ? Concrete.Normals[0].Z : Lowest;
+		Steepest = Concrete.Normals[Index].Z;
+		Highest = Concrete.Positions[Index].Z;
+	}
+	TestTrue(TEXT("The ramp starts flat"), Lowest > 0.999);
+	TestTrue(TEXT("It is steep at the top"), Steepest < 0.35 && Highest > 130.);
+	TestEqual(TEXT("One edge along the top"), Ramp.Edges.Num(), 1);
+	TestTrue(TEXT("It is at the top"), Ramp.Edges.Num() == 1 && FMath::IsNearlyEqual(Ramp.Edges[0].Start.Z, Part.Height, 1.5));
+	return true;
+}
+
+#endif

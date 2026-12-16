@@ -1,0 +1,68 @@
+# Skatepark Generator
+
+An Unreal Engine plugin that builds skateparks from a seed and a few settings, in the editor and while the game runs. Ramps, bowls, ledges, rails, stairs, graffiti, collision and the edges to grind on all come from code. The same settings always give the same park.
+
+Made and tested with Unreal Engine 5.9. It needs the engine's own Procedural Mesh Component plugin, which it turns on by itself.
+
+## Install
+
+1. Get it into your project's `Plugins` folder:
+
+   ```
+   git clone https://github.com/jcksnvllxr80/ue-skatepark-generator.git Plugins/SkateparkGen
+   ```
+
+2. Turn on "Skatepark Generator" under Edit > Plugins, and restart the editor. A project with C++ builds it along with the rest.
+
+## A whole park
+
+Drag a **Skatepark** into the level and change its settings. It is built again after each change.
+
+| Setting | What it does |
+|---|---|
+| Seed | Another number gives another park |
+| Style | `Street`: ramps at both ends, and ledges, rails, stairs and boxes between them. `Bowl`: a bowl, a half pipe and round walls. `Mixed`: some of both |
+| Length, Width | Of the floor, in cm. It reaches 60 cm further on each side |
+| Difficulty | 0 is low and gentle, 1 is high and steep |
+| Graffiti | Share of the walls that are painted on |
+| Floor Depth | How far the sides of the floor go down, for ground that isn't quite level |
+| Look | Your own materials. Anything left empty is the plugin's |
+
+While the game runs, in Blueprints use **Spawn** (Skatepark), or in C++:
+
+```cpp
+FSkateparkSettings Settings;
+Settings.Seed = 42;
+Settings.Style = ESkateparkStyle::Bowl;
+ASkatepark::Spawn(this, FTransform(Location), Settings);
+```
+
+The floor is at the height of the actor. After changing a setting of a park that is already there, call `Rebuild`.
+
+## By hand
+
+A **Skatepark Piece** is one ramp, bowl, ledge, rail, box or staircase, with its own length, width, height, radius and angle.
+
+## Grinding
+
+Every rail, ledge and lip has `USkateRail` components: a straight edge along their X axis, `Length` cm long, and whether it is metal. `USkateRail::FindNear` gives the nearest one to a point. Add the component to your own meshes to make them grindable too. The plugin has no skateboard.
+
+## Multiplayer
+
+Parks aren't replicated. Spawn the same settings at the same place on every machine.
+
+## Saving
+
+Only the settings are saved with the level. The shape is made again when it loads.
+
+## Textures and materials
+
+`Scripts/make_textures.py` (Python with numpy and Pillow) draws all textures, and `Scripts/make_materials.py` (inside the editor) makes the materials. Nothing in here comes from anybody else.
+
+## Tests
+
+`SkateparkGen.*` in the automation tests.
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
