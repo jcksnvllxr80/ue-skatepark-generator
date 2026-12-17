@@ -7,5 +7,10 @@ public class SkateparkGen : ModuleRules
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 		PublicDependencyModuleNames.AddRange(new[] { "Core", "CoreUObject", "Engine" });
 		PrivateDependencyModuleNames.Add("ProceduralMeshComponent");
+		// The buttons that change parks in the editor
+		if (Target.bBuildEditor)
+		{
+			PrivateDependencyModuleNames.AddRange(new[] { "UnrealEd", "AssetRegistry" });
+		}
 	}
 }

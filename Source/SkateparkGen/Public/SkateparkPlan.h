@@ -7,4 +7,7 @@
 struct SKATEPARKGEN_API FSkateparkPlan
 {
 	static TArray<FSkateparkPart> Make(const FSkateparkSettings& Settings);
+
+	/** What is wrong with a park: parts that overlap, and parts over the edge of a floor this long and wide. Floors are left out of the overlaps. */
+	static TArray<FString> Check(const TArray<FSkateparkPart>& Parts, double Length, double Width);
 };
