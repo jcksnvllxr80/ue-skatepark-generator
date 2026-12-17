@@ -182,4 +182,47 @@ bool FSkateparkShapeTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FSkateparkCheckTest, "SkateparkGen.Check", EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FSkateparkCheckTest::RunTest(const FString& Parameters)
+{
+	int32 Wrong = 0;
+	FString First;
+	ForManyParks([&](const FSkateparkSettings& Settings, const TArray<FSkateparkPart>& Parts)
+	{
+		const TArray<FString> Problems = FSkateparkPlan::Check(Parts, Settings.Length, Settings.Width);
+		if (!Problems.IsEmpty() && First.IsEmpty())
+		{
+			First = FString::Printf(TEXT("seed %d style %d: %s"), Settings.Seed, static_cast<int32>(Settings.Style), *Problems[0]);
+		}
+		Wrong += Problems.IsEmpty() ? 0 : 1;
+	});
+	TestEqual(TEXT("Made parks have nothing to warn of. First: ") + First, Wrong, 0);
+
+	FSkateparkPart Box;
+	Box.Type = ESkateparkPart::Funbox;
+	Box.Length = 400.;
+	Box.Width = 200.;
+	FSkateparkPart Near = Box;
+	Near.Location = FVector2D(399., 0.);
+	TestEqual(TEXT("Parts that only touch are fine"), FSkateparkPlan::Check({ Box, Near }, 3000., 2000.).Num(), 0);
+	Near.Location = FVector2D(300., 0.);
+	TestEqual(TEXT("Parts that overlap are found"), FSkateparkPlan::Check({ Box, Near }, 3000., 2000.).Num(), 1);
+	// Turned, the corner of one reaches into the other
+	Near.Location = FVector2D(330., 150.);
+	Near.Yaw = 45.;
+	TestEqual(TEXT("A turned part that reaches in is found"), FSkateparkPlan::Check({ Box, Near }, 3000., 2000.).Num(), 1);
+	// Their boxes along the park overlap, but the parts themselves don't
+	Near.Location = FVector2D(400., 200.);
+	TestEqual(TEXT("A turned part is checked by its real corners"), FSkateparkPlan::Check({ Box, Near }, 3000., 2000.).Num(), 0);
+	Near.Location = FVector2D(1400., 0.);
+	Near.Yaw = 0.;
+	TestEqual(TEXT("A part over the edge is found"), FSkateparkPlan::Check({ Box, Near }, 3000., 2000.).Num(), 1);
+	FSkateparkPart Floor = Box;
+	Floor.Type = ESkateparkPart::Floor;
+	Floor.Length = 1000.;
+	TestEqual(TEXT("Parts may stand on a floor"), FSkateparkPlan::Check({ Floor, Box }, 3000., 2000.).Num(), 0);
+	return true;
+}
+
 #endif

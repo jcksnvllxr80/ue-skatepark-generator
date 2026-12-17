@@ -45,6 +45,21 @@ A **Skatepark Piece** is one ramp, bowl, ledge, rail, box or staircase, with its
 
 For a hall, use the `Indoor` style and give **Look > Concrete** the wood material. The floor stays concrete. It suits halls of 30 by 20 m and up.
 
+## Changing a park by hand
+
+Select a **Skatepark** in the level. Its details have buttons under **Skatepark > Editor**:
+
+| Button | What it does |
+|---|---|
+| Random Park | A new seed, and the park made from it |
+| Pull Apart | Every ramp, rail and box becomes a Skatepark Piece fixed to the park. Move, turn, copy (Alt+drag or Ctrl+D) and delete them like any actor. Scaling one changes its length, width and height, so its curves keep their shape. Add new ones from Place Actors: a piece dropped on the floor joins the park |
+| Put Together | The pieces become one park again |
+| Check Parts | Lists parts that overlap or stick out over the edge of the floor in the Map Check window. Build > Map Check runs it too |
+| Save Layout | Saves the park as it is now in `/Game/Skateparks`, or over its **Layout**. Set a park's **Layout** to open a saved one |
+| Back To Seed | Forgets the layout and the changes: the park comes from its seed again |
+
+Edit > Undo takes back every one of them. The parts can also be changed as numbers: tick **By Hand** and edit **Parts**. While the game runs, **Spawn Layout** puts a saved park in the world.
+
 ## Grinding
 
 Every rail, ledge and lip has `USkateRail` components: a straight edge along their X axis, `Length` cm long, and whether it is metal. `USkateRail::FindNear` gives the nearest one to a point. Add the component to your own meshes to make them grindable too. The plugin has no skateboard.
@@ -55,7 +70,7 @@ Parks aren't replicated. Spawn the same settings at the same place on every mach
 
 ## Saving
 
-Only the settings are saved with the level. The shape is made again when it loads.
+Only the settings, the parts changed by hand and the layout are saved with the level. The shape is made again when it loads.
 
 ## Textures and materials
 

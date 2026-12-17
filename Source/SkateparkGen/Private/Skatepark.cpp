@@ -6,8 +6,21 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "ProceduralMeshComponent.h"
 #include "SkateRail.h"
+#include "SkateparkLayout.h"
 #include "SkateparkPlan.h"
 #include "UObject/ConstructorHelpers.h"
+
+#if WITH_EDITOR
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "EngineUtils.h"
+#include "FileHelpers.h"
+#include "Logging/MessageLog.h"
+#include "Misc/MapErrors.h"
+#include "Misc/UObjectToken.h"
+#include "ScopedTransaction.h"
+
+#define LOCTEXT_NAMESPACE "Skatepark"
+#endif
 
 ASkateparkBase::ASkateparkBase()
 {
@@ -189,10 +202,37 @@ ASkatepark* ASkatepark::Spawn(const UObject* Context, const FTransform& Place, c
 	return Park;
 }
 
+ASkatepark* ASkatepark::SpawnLayout(const UObject* Context, const FTransform& Place, USkateparkLayout* Saved)
+{
+	UWorld* World = GEngine ? GEngine->GetWorldFromContextObject(Context, EGetWorldErrorMode::LogAndReturnNull) : nullptr;
+	ASkatepark* Park = World ? World->SpawnActorDeferred<ASkatepark>(StaticClass(), Place) : nullptr;
+	if (Park)
+	{
+		Park->Layout = Saved;
+		Park->FinishSpawning(Place);
+	}
+	return Park;
+}
+
+const FSkateparkSettings& ASkatepark::GetUsedSettings() const
+{
+	return !bByHand && Layout ? Layout->Settings : Settings;
+}
+
+TArray<FSkateparkPart> ASkatepark::GetParts() const
+{
+	if (bByHand)
+	{
+		return Parts;
+	}
+	return Layout ? Layout->Parts : FSkateparkPlan::Make(Settings);
+}
+
 void ASkatepark::MakeShape(FSkateparkGeometry& Shape) const
 {
-	Shape.AddFloor(Settings.Length, Settings.Width, FloorDepth);
-	for (const FSkateparkPart& Part : FSkateparkPlan::Make(Settings))
+	const FSkateparkSettings& Used = GetUsedSettings();
+	Shape.AddFloor(Used.Length, Used.Width, FloorDepth);
+	for (const FSkateparkPart& Part : GetParts())
 	{
 		Shape.AddPart(Part);
 	}
@@ -202,3 +242,221 @@ void ASkateparkPiece::MakeShape(FSkateparkGeometry& Shape) const
 {
 	Shape.AddPart(Part);
 }
+
+#if WITH_EDITOR
+void ASkateparkPiece::PostEditMove(const bool bFinished)
+{
+	Super::PostEditMove(bFinished);
+	const FVector Scale = GetActorScale3D();
+	if (!bFinished || Scale.Equals(FVector::OneVector, 1.e-3))
+	{
+		return;
+	}
+	Modify();
+	Part.Length = FMath::Max(Part.Length * FMath::Abs(Scale.X), 20.);
+	Part.Width = FMath::Max(Part.Width * FMath::Abs(Scale.Y), 5.);
+	Part.Height = FMath::Clamp(Part.Height * FMath::Abs(Scale.Z), 5., 500.);
+	SetActorScale3D(FVector::OneVector);
+	Rebuild();
+}
+
+void ASkatepark::PostEditChangeProperty(FPropertyChangedEvent& Event)
+{
+	// Changing it by hand starts from the park as it was
+	if (Event.GetPropertyName() == GET_MEMBER_NAME_CHECKED(ASkatepark, bByHand) && bByHand && Parts.IsEmpty())
+	{
+		bByHand = false;
+		Settings = GetUsedSettings();
+		Parts = GetParts();
+		bByHand = true;
+	}
+	Super::PostEditChangeProperty(Event);
+}
+
+TArray<ASkateparkPiece*> ASkatepark::FindPieces() const
+{
+	TArray<ASkateparkPiece*> Found;
+	const FSkateparkSettings& Used = GetUsedSettings();
+	const FBox2D Floor(FVector2D(-0.5 * Used.Length, -0.5 * Used.Width), FVector2D(0.5 * Used.Length, 0.5 * Used.Width));
+	for (TActorIterator<ASkateparkPiece> It(GetWorld()); It; ++It)
+	{
+		const AActor* Holder = It->GetAttachParentActor();
+		const FVector Local = GetActorTransform().InverseTransformPosition(It->GetActorLocation());
+		if (Holder == this || (!Holder && Floor.IsInside(FVector2D(Local)) && FMath::Abs(Local.Z) < 300.))
+		{
+			Found.Add(*It);
+		}
+	}
+	return Found;
+}
+
+FSkateparkPart ASkatepark::ToPart(const ASkateparkPiece& Piece) const
+{
+	const FTransform Local = Piece.GetActorTransform().GetRelativeTransform(GetActorTransform());
+	FSkateparkPart Part = Piece.Part;
+	Part.Location = FVector2D(Local.TransformPosition(FVector(Piece.Part.Location, 0.)));
+	Part.Yaw = FRotator::NormalizeAxis(Local.Rotator().Yaw + Piece.Part.Yaw);
+	const FVector Scale = Local.GetScale3D().GetAbs();
+	Part.Length *= Scale.X;
+	Part.Width *= Scale.Y;
+	Part.Height = FMath::Min(Part.Height * Scale.Z, 500.);
+	return Part;
+}
+
+TArray<FSkateparkPart> ASkatepark::GetAllParts() const
+{
+	TArray<FSkateparkPart> All = GetParts();
+	for (const ASkateparkPiece* Piece : FindPieces())
+	{
+		All.Add(ToPart(*Piece));
+	}
+	return All;
+}
+
+void ASkatepark::RemovePieces()
+{
+	for (ASkateparkPiece* Piece : FindPieces())
+	{
+		Piece->Modify();
+		GetWorld()->EditorDestroyActor(Piece, true);
+	}
+}
+
+void ASkatepark::RandomPark()
+{
+	const FScopedTransaction Transaction(LOCTEXT("RandomPark", "Random Skatepark"));
+	Modify();
+	RemovePieces();
+	bByHand = false;
+	Layout = nullptr;
+	Parts.Empty();
+	Settings.Seed = FMath::Rand();
+	Rebuild();
+}
+
+void ASkatepark::BackToSeed()
+{
+	const FScopedTransaction Transaction(LOCTEXT("BackToSeed", "Skatepark Back To Seed"));
+	Modify();
+	RemovePieces();
+	bByHand = false;
+	Layout = nullptr;
+	Parts.Empty();
+	Rebuild();
+}
+
+void ASkatepark::PullApart()
+{
+	const FScopedTransaction Transaction(LOCTEXT("PullApart", "Pull Skatepark Apart"));
+	Modify();
+	const TArray<FSkateparkPart> All = GetParts();
+	Settings = GetUsedSettings();
+	// The floors stay with the park, to put the pieces on
+	TArray<FSkateparkPart> Kept;
+	int32 Count = 0;
+	for (const FSkateparkPart& Part : All)
+	{
+		if (Part.Type == ESkateparkPart::Floor)
+		{
+			Kept.Add(Part);
+			continue;
+		}
+		const FTransform Place = FTransform(FRotator(0., Part.Yaw, 0.), FVector(Part.Location, 0.)) * GetActorTransform();
+		FActorSpawnParameters How;
+		How.OverrideLevel = GetLevel();
+		How.bDeferConstruction = true;
+		ASkateparkPiece* Piece = GetWorld()->SpawnActor<ASkateparkPiece>(ASkateparkPiece::StaticClass(), Place, How);
+		if (!Piece)
+		{
+			continue;
+		}
+		Piece->Part = Part;
+		Piece->Part.Location = FVector2D::ZeroVector;
+		Piece->Part.Yaw = 0.;
+		Piece->Look = Look;
+		Piece->LookSeed = Settings.Seed;
+		Piece->Graffiti = Settings.Graffiti;
+		Piece->FinishSpawning(Place);
+		Piece->AttachToActor(this, FAttachmentTransformRules::KeepWorldTransform);
+		Piece->SetActorLabel(FString::Printf(TEXT("%s %s %d"), *GetActorLabel(), *StaticEnum<ESkateparkPart>()->GetDisplayNameTextByValue(static_cast<int64>(Part.Type)).ToString(), ++Count));
+	}
+	bByHand = true;
+	Parts = Kept;
+	Rebuild();
+}
+
+void ASkatepark::PutTogether()
+{
+	const FScopedTransaction Transaction(LOCTEXT("PutTogether", "Put Skatepark Together"));
+	Modify();
+	const TArray<FSkateparkPart> All = GetAllParts();
+	Settings = GetUsedSettings();
+	RemovePieces();
+	bByHand = true;
+	Parts = All;
+	Rebuild();
+}
+
+void ASkatepark::CheckParts()
+{
+	FMessageLog Log(TEXT("MapCheck"));
+	Log.NewPage(FText::Format(LOCTEXT("CheckPage", "Skatepark {0}"), FText::FromString(GetActorLabel())));
+	const FSkateparkSettings& Used = GetUsedSettings();
+	const TArray<FString> Problems = FSkateparkPlan::Check(GetAllParts(), Used.Length, Used.Width);
+	for (const FString& Problem : Problems)
+	{
+		Log.Warning()->AddToken(FUObjectToken::Create(this))->AddToken(FTextToken::Create(FText::FromString(Problem)));
+	}
+	if (Problems.IsEmpty())
+	{
+		Log.Info()->AddToken(FUObjectToken::Create(this))->AddToken(FTextToken::Create(LOCTEXT("NoProblems", "Nothing overlaps and nothing sticks out over the edge")));
+	}
+	Log.Open(EMessageSeverity::Info, true);
+}
+
+void ASkatepark::CheckForErrors()
+{
+	Super::CheckForErrors();
+	const FSkateparkSettings& Used = GetUsedSettings();
+	for (const FString& Problem : FSkateparkPlan::Check(GetAllParts(), Used.Length, Used.Width))
+	{
+		FMessageLog(TEXT("MapCheck")).Warning()->AddToken(FUObjectToken::Create(this))->AddToken(FTextToken::Create(FText::FromString(Problem)));
+	}
+}
+
+void ASkatepark::SaveLayout()
+{
+	USkateparkLayout* Saved = Layout;
+	if (!Saved)
+	{
+		const FString Name = TEXT("SP_") + FPaths::MakeValidFileName(GetActorLabel().Replace(TEXT(" "), TEXT("_")), TEXT('_'));
+		const FString PackageName = TEXT("/Game/Skateparks/") + Name;
+		UPackage* Package = CreatePackage(*PackageName);
+		Saved = FindObject<USkateparkLayout>(Package, *Name);
+		if (!Saved)
+		{
+			Saved = NewObject<USkateparkLayout>(Package, *Name, RF_Public | RF_Standalone | RF_Transactional);
+			FAssetRegistryModule::AssetCreated(Saved);
+		}
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SaveLayout", "Save Skatepark Layout"));
+	Saved->Modify();
+	Saved->Settings = GetUsedSettings();
+	Saved->Parts = GetAllParts();
+	Saved->MarkPackageDirty();
+	UEditorLoadingAndSavingUtils::SavePackages({ Saved->GetPackage() }, false);
+
+	Modify();
+	Layout = Saved;
+	// With no pieces out, the park is now made from the layout, which is the same
+	if (FindPieces().IsEmpty())
+	{
+		bByHand = false;
+		Parts.Empty();
+	}
+	FMessageLog(TEXT("MapCheck")).Info()->AddToken(FUObjectToken::Create(Saved))->AddToken(FTextToken::Create(LOCTEXT("Saved", "Saved the skatepark")));
+	Rebuild();
+}
+
+#undef LOCTEXT_NAMESPACE
+#endif

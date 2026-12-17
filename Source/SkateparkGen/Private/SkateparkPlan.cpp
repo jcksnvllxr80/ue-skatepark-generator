@@ -437,3 +437,87 @@ TArray<FSkateparkPart> FSkateparkPlan::Make(const FSkateparkSettings& Settings)
 	Planner.Make();
 	return MoveTemp(Planner.Parts);
 }
+
+namespace
+{
+	/** The corners of a part's ground, round its middle */
+	TStaticArray<FVector2D, 4> Corners(const FSkateparkPart& Part)
+	{
+		const FVector2D Half(0.5 * Part.Length, 0.5 * Part.Width);
+		const double Turn = FMath::DegreesToRadians(Part.Yaw);
+		const FVector2D Along(FMath::Cos(Turn), FMath::Sin(Turn)), Across(-Along.Y, Along.X);
+		TStaticArray<FVector2D, 4> Out;
+		Out[0] = Part.Location + Along * Half.X + Across * Half.Y;
+		Out[1] = Part.Location - Along * Half.X + Across * Half.Y;
+		Out[2] = Part.Location - Along * Half.X - Across * Half.Y;
+		Out[3] = Part.Location + Along * Half.X - Across * Half.Y;
+		return Out;
+	}
+
+	/** How far two turned rectangles reach into each other, the least along any of their sides; 0 or less when they don't */
+	double Overlap(const TStaticArray<FVector2D, 4>& A, const TStaticArray<FVector2D, 4>& B)
+	{
+		double Least = TNumericLimits<double>::Max();
+		for (const TStaticArray<FVector2D, 4>* Box : { &A, &B })
+		{
+			for (int32 Side = 0; Side < 2; ++Side)
+			{
+				const FVector2D Axis = ((*Box)[Side + 1] - (*Box)[Side]).GetSafeNormal();
+				double MinA = TNumericLimits<double>::Max(), MaxA = -MinA, MinB = MinA, MaxB = -MinA;
+				for (int32 Corner = 0; Corner < 4; ++Corner)
+				{
+					const double OnA = FVector2D::DotProduct(A[Corner], Axis), OnB = FVector2D::DotProduct(B[Corner], Axis);
+					MinA = FMath::Min(MinA, OnA);
+					MaxA = FMath::Max(MaxA, OnA);
+					MinB = FMath::Min(MinB, OnB);
+					MaxB = FMath::Max(MaxB, OnB);
+				}
+				Least = FMath::Min(Least, FMath::Min(MaxA, MaxB) - FMath::Max(MinA, MinB));
+			}
+		}
+		return Least;
+	}
+
+	FString Name(const FSkateparkPart& Part, const int32 Index)
+	{
+		return FString::Printf(TEXT("%s %d"), *StaticEnum<ESkateparkPart>()->GetDisplayNameTextByValue(static_cast<int64>(Part.Type)).ToString(), Index + 1);
+	}
+}
+
+TArray<FString> FSkateparkPlan::Check(const TArray<FSkateparkPart>& Parts, const double Length, const double Width)
+{
+	// Parts that only touch are fine
+	constexpr double Allowed = 2.;
+	TArray<FString> Problems;
+	TArray<TStaticArray<FVector2D, 4>> Ground;
+	for (const FSkateparkPart& Part : Parts)
+	{
+		Ground.Add(Corners(Part));
+	}
+	const FVector2D Half(0.5 * Length, 0.5 * Width);
+	for (int32 Index = 0; Index < Parts.Num(); ++Index)
+	{
+		double Out = 0.;
+		for (const FVector2D& Corner : Ground[Index])
+		{
+			Out = FMath::Max3(Out, FMath::Abs(Corner.X) - Half.X, FMath::Abs(Corner.Y) - Half.Y);
+		}
+		if (Out > Allowed)
+		{
+			Problems.Add(FString::Printf(TEXT("%s sticks out %.0f cm over the edge of the floor"), *Name(Parts[Index], Index), Out));
+		}
+		if (Parts[Index].Type == ESkateparkPart::Floor)
+		{
+			continue;
+		}
+		for (int32 Other = Index + 1; Other < Parts.Num(); ++Other)
+		{
+			const double Into = Parts[Other].Type == ESkateparkPart::Floor ? 0. : Overlap(Ground[Index], Ground[Other]);
+			if (Into > Allowed)
+			{
+				Problems.Add(FString::Printf(TEXT("%s and %s overlap by %.0f cm"), *Name(Parts[Index], Index), *Name(Parts[Other], Other), Into));
+			}
+		}
+	}
+	return Problems;
+}
