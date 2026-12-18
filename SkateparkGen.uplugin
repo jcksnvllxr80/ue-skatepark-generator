@@ -1,7 +1,7 @@
 {
 	"FileVersion": 3,
-	"Version": 1,
-	"VersionName": "0.1.0",
+	"Version": 2,
+	"VersionName": "0.2.0",
 	"FriendlyName": "Skatepark Generator",
 	"Description": "Builds skateparks from a seed and a few settings, in the editor and while the game runs, with exact collision and marked edges to grind on.",
 	"Category": "Level Design",
